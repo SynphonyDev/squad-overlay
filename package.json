@@ -1,0 +1,51 @@
+{
+  "name": "squad-overlay",
+  "version": "0.1.0",
+  "description": "Always-on-top webcam overlay so your squad's faces float beside your game.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "start:soft": "electron . --disable-gpu-compositing",
+    "dist": "electron-builder --win",
+    "dist:mac": "electron-builder --mac"
+  },
+  "author": "Synphony squad",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "co.synphony.squad-overlay",
+    "productName": "squad-overlay",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": true
+    },
+    "mac": {
+      "target": [
+        { "target": "dmg", "arch": ["universal"] }
+      ],
+      "category": "public.app-category.social-networking",
+      "extendInfo": {
+        "NSCameraUsageDescription": "squad-overlay shows your webcam to your squad.",
+        "NSMicrophoneUsageDescription": "squad-overlay uses your mic only to light up the speaking indicator — audio is never transmitted or played."
+      }
+    }
+  }
+}

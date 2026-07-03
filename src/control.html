@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>squad-overlay</title>
+  <style>
+    :root {
+      --bg: #101418;
+      --panel: #171d23;
+      --line: #232c34;
+      --ink: #e8edf2;
+      --dim: #8b98a5;
+      --go: #57e389;
+      --bad: #ff6b6b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 14px;
+      padding: 16px;
+    }
+    h1 {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: lowercase;
+      margin-bottom: 2px;
+    }
+    h1 .dot { color: var(--go); }
+    .sub { color: var(--dim); font-size: 12px; margin-bottom: 14px; }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+    input, select {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--ink);
+      padding: 8px 10px;
+      font-size: 14px;
+      margin-bottom: 10px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--go); }
+    input#joinCode { text-transform: uppercase; letter-spacing: 0.2em; font-weight: 700; }
+
+    .row { display: flex; gap: 8px; }
+    .row > * { flex: 1; }
+
+    button {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #1d252d;
+      color: var(--ink);
+      padding: 9px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--go); }
+    button:focus-visible { outline: 2px solid var(--go); outline-offset: 1px; }
+    button.primary { background: var(--go); border-color: var(--go); color: #08130c; }
+    button:disabled { opacity: 0.45; cursor: default; }
+
+    #roomBadge {
+      display: none;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    #roomBadge.active { display: flex; }
+    #roomCode {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: 0.25em;
+      color: var(--go);
+    }
+    #roomRole { font-size: 11px; color: var(--dim); }
+    #copyCode { width: auto; padding: 6px 10px; font-size: 12px; }
+
+    #peers { list-style: none; font-size: 13px; }
+    #peers li { padding: 4px 0; border-bottom: 1px dashed var(--line); }
+    #peers li:last-child { border-bottom: none; }
+
+    #status { min-height: 34px; font-size: 12px; color: var(--dim); line-height: 1.5; }
+    #status.error { color: var(--bad); }
+
+    .keys { font-size: 11px; color: var(--dim); line-height: 1.7; }
+    .keys b { color: var(--ink); font-weight: 600; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+  </style>
+</head>
+<body>
+  <h1>squad<span class="dot">·</span>overlay</h1>
+  <div class="sub">Faces on top of the game. Voice stays on Discord.</div>
+
+  <div class="panel">
+    <div id="roomBadge">
+      <div>
+        <div id="roomCode">—</div>
+        <div id="roomRole"></div>
+      </div>
+      <button id="copyCode">Copy code</button>
+    </div>
+
+    <label for="name">Your name</label>
+    <input id="name" maxlength="20" placeholder="e.g. Sean" />
+
+    <label for="camera">Camera</label>
+    <select id="camera"></select>
+
+    <div class="row">
+      <button id="createBtn" class="primary">Create room</button>
+    </div>
+    <div style="height:8px"></div>
+    <div class="row">
+      <input id="joinCode" maxlength="8" placeholder="CODE" style="margin-bottom:0" />
+      <button id="joinBtn">Join room</button>
+    </div>
+    <div style="height:8px"></div>
+    <div class="row">
+      <button id="muteBtn" disabled>Camera off</button>
+      <button id="leaveBtn" disabled>Leave room</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <label>In the room</label>
+    <ul id="peers"><li style="color:var(--dim)">Nobody yet</li></ul>
+  </div>
+
+  <div class="panel">
+    <div class="keys">
+      <b>Ctrl+Shift+O</b> show / hide overlay<br />
+      <b>Ctrl+Shift+M</b> click-through on / off (mouse ignores the tiles)<br />
+      Drag the pill at the top of the overlay strip to move it.
+    </div>
+  </div>
+
+  <div id="status">Pick a name, then create a room or join with a friend's code.</div>
+
+  <script src="control.js"></script>
+</body>
+</html>

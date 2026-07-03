@@ -1,0 +1,48 @@
+# Builds distributables for Windows and macOS.
+# macOS apps can only be built on macOS — GitHub's free macos runner handles that.
+#
+# Trigger: manually from the Actions tab ("Run workflow"), or by pushing a v* tag.
+# Output: download the .exe / .dmg from the run's "Artifacts" section.
+
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist
+            artifact: windows
+          - os: macos-latest
+            script: dist:mac
+            artifact: mac
+    runs-on: ${{ matrix.os }}
+    env:
+      # No signing certificate — skip identity discovery so the mac build
+      # doesn't fail looking for one (electron-builder ad-hoc signs instead).
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run ${{ matrix.script }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: squad-overlay-${{ matrix.artifact }}
+          path: |
+            release/*.exe
+            release/*.dmg
+          if-no-files-found: error
