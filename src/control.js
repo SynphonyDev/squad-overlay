@@ -87,6 +87,17 @@ $("copyCode").addEventListener("click", () => {
   }
 });
 
+// Web join page — lets phones (or any browser) hop into the room.
+const PHONE_URL = "https://synphonydev.github.io/squad-overlay/";
+
+$("copyLink").addEventListener("click", () => {
+  const code = roomCodeEl.textContent.trim();
+  if (code && code !== "—") {
+    navigator.clipboard.writeText(PHONE_URL + "?code=" + code);
+    setStatus("Phone link copied — anyone who opens it joins this room from their browser.");
+  }
+});
+
 // ---- updates from the overlay ---------------------------------------------
 
 window.squad.on("status:update", (text) => setStatus(text, false));

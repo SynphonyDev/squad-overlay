@@ -86,7 +86,7 @@
       color: var(--go);
     }
     #roomRole { font-size: 11px; color: var(--dim); }
-    #copyCode { width: auto; padding: 6px 10px; font-size: 12px; }
+    #copyCode, #copyLink { width: auto; padding: 6px 10px; font-size: 12px; }
 
     #peers { list-style: none; font-size: 13px; }
     #peers li { padding: 4px 0; border-bottom: 1px dashed var(--line); }
@@ -109,7 +109,10 @@
         <div id="roomCode">—</div>
         <div id="roomRole"></div>
       </div>
-      <button id="copyCode">Copy code</button>
+      <div style="display:flex; flex-direction:column; gap:6px">
+        <button id="copyCode">Copy code</button>
+        <button id="copyLink">Copy phone link</button>
+      </div>
     </div>
 
     <label for="name">Your name</label>

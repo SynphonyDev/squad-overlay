@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>squad·overlay — join from your phone</title>
+  <style>
+    :root {
+      --bg: #101418;
+      --panel: #171d23;
+      --line: #232c34;
+      --ink: #e8edf2;
+      --dim: #8b98a5;
+      --go: #57e389;
+      --bad: #ff6b6b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: system-ui, "Segoe UI", sans-serif;
+      font-size: 15px;
+      padding: 16px;
+      padding-bottom: calc(16px + env(safe-area-inset-bottom));
+    }
+    h1 { font-size: 17px; font-weight: 700; letter-spacing: 0.06em; text-transform: lowercase; }
+    h1 .dot { color: var(--go); }
+    .sub { color: var(--dim); font-size: 13px; margin: 2px 0 14px; }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+    input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      color: var(--ink);
+      padding: 12px;
+      font-size: 16px; /* ≥16px stops iOS from zooming the page on focus */
+      margin-bottom: 12px;
+      outline: none;
+    }
+    input:focus { border-color: var(--go); }
+    #code { text-transform: uppercase; letter-spacing: 0.25em; font-weight: 700; }
+
+    button {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #1d252d;
+      color: var(--ink);
+      padding: 13px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    button.primary { background: var(--go); border-color: var(--go); color: #08130c; }
+    button:disabled { opacity: 0.45; }
+    .row { display: flex; gap: 10px; }
+    .row > * { flex: 1; }
+
+    #status { min-height: 22px; font-size: 13px; color: var(--dim); line-height: 1.5; margin-bottom: 12px; }
+    #status.error { color: var(--bad); }
+
+    #tiles {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .tile {
+      position: relative;
+      aspect-ratio: 4 / 3;
+      border-radius: 12px;
+      overflow: hidden;
+      background: var(--panel);
+      outline: 2px solid transparent;
+      outline-offset: -2px;
+      transition: outline-color 120ms ease;
+    }
+    .tile video { width: 100%; height: 100%; object-fit: cover; }
+    .tile.self video.mirror { transform: scaleX(-1); }
+    .tile.speaking { outline-color: var(--go); }
+    .tile .name {
+      position: absolute; left: 0; right: 0; bottom: 0;
+      padding: 3px 8px 5px;
+      font-size: 12px; font-weight: 600;
+      background: linear-gradient(transparent, rgba(0, 0, 0, 0.65));
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .tile.muted .name::after { content: " · cam off"; opacity: 0.7; font-weight: 400; }
+
+    #inCall { display: none; }
+    body.joined #joinForm { display: none; }
+    body.joined #inCall { display: block; }
+  </style>
+</head>
+<body>
+  <h1>squad<span class="dot">·</span>overlay</h1>
+  <div class="sub">Join your squad's room from this device. Voice stays on Discord.</div>
+
+  <div id="status">Enter the room code from the host.</div>
+
+  <div id="joinForm" class="panel">
+    <label for="name">Your name</label>
+    <input id="name" maxlength="20" placeholder="e.g. Sean" autocomplete="off" />
+    <label for="code">Room code</label>
+    <input id="code" maxlength="8" placeholder="CODE" autocomplete="off" autocapitalize="characters" />
+    <button id="joinBtn" class="primary">Join room</button>
+  </div>
+
+  <div id="inCall">
+    <div class="row" style="margin-bottom:12px">
+      <button id="flipBtn">Flip camera</button>
+      <button id="leaveBtn">Leave</button>
+    </div>
+    <div id="tiles"></div>
+  </div>
+
+  <script src="peerjs.min.js"></script>
+  <script>
+    // Same wire protocol as the desktop overlay (src/overlay.js):
+    // host peer id = "sqov-" + CODE, host rebroadcasts the roster over data
+    // connections, every pair does a direct media call, smaller id initiates.
+    "use strict";
+
+    const ROOM_PREFIX = "sqov-";
+    const SPEAK_THRESHOLD = 0.055;
+    const SPEAK_HOLD_MS = 450;
+    const RTC_CONFIG = {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+      ],
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const tilesEl = $("tiles");
+    const statusEl = $("status");
+
+    const state = {
+      peer: null,
+      hostConn: null,
+      myName: "phone",
+      localStream: null,
+      noCamera: false,
+      facing: "user",       // front camera first — this is a face cam
+      peers: new Map(),     // peerId -> { call, name, tile, video, muted }
+      audioCtx: null,
+      meters: new Map(),
+      wakeLock: null,
+    };
+
+    function setStatus(text, isError = false) {
+      statusEl.textContent = text;
+      statusEl.classList.toggle("error", isError);
+    }
+
+    // ------------------------------------------------------------- tiles
+
+    function makeTile(id, name, isSelf) {
+      const tile = document.createElement("div");
+      tile.className = "tile" + (isSelf ? " self" : "");
+      tile.dataset.peer = id;
+      const video = document.createElement("video");
+      video.autoplay = true;
+      video.playsInline = true;   // iOS: keep it inline, not fullscreen
+      video.muted = true;         // audio is never played — meter only
+      tile.appendChild(video);
+      const label = document.createElement("div");
+      label.className = "name";
+      label.textContent = name;
+      tile.appendChild(label);
+      tilesEl.appendChild(tile);
+      return { tile, video };
+    }
+
+    function removeTile(id) {
+      const p = state.peers.get(id);
+      if (p && p.tile) p.tile.remove();
+      state.meters.delete(id);
+    }
+
+    // ---------------------------------------------------- speaking meter
+
+    function attachMeter(id, stream, tile) {
+      const track = stream.getAudioTracks()[0];
+      if (!track) return;
+      if (!state.audioCtx) state.audioCtx = new AudioContext();
+      if (state.audioCtx.state === "suspended") state.audioCtx.resume();
+      const src = state.audioCtx.createMediaStreamSource(new MediaStream([track]));
+      const analyser = state.audioCtx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser); // not connected to destination → no playback
+      state.meters.set(id, { analyser, data: new Uint8Array(analyser.fftSize), tile, speakUntil: 0 });
+    }
+
+    function meterLoop() {
+      const now = performance.now();
+      for (const m of state.meters.values()) {
+        m.analyser.getByteTimeDomainData(m.data);
+        let sum = 0;
+        for (let i = 0; i < m.data.length; i++) {
+          const v = (m.data[i] - 128) / 128;
+          sum += v * v;
+        }
+        if (Math.sqrt(sum / m.data.length) > SPEAK_THRESHOLD) m.speakUntil = now + SPEAK_HOLD_MS;
+        m.tile.classList.toggle("speaking", now < m.speakUntil);
+      }
+      requestAnimationFrame(meterLoop);
+    }
+    requestAnimationFrame(meterLoop);
+
+    // ------------------------------------------------------------- media
+
+    function placeholderVideoTrack() {
+      const canvas = document.createElement("canvas");
+      canvas.width = 320; canvas.height = 240;
+      const ctx = canvas.getContext("2d");
+      const draw = () => {
+        ctx.fillStyle = "#171d23"; ctx.fillRect(0, 0, 320, 240);
+        ctx.fillStyle = "#57e389";
+        ctx.beginPath(); ctx.arc(160, 96, 44, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#08130c";
+        ctx.font = "700 36px system-ui, sans-serif";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText((state.myName || "?").slice(0, 2).toUpperCase(), 160, 98);
+        ctx.fillStyle = "#8b98a5";
+        ctx.font = "600 16px system-ui, sans-serif";
+        ctx.fillText("no camera", 160, 176);
+      };
+      draw();
+      const stream = canvas.captureStream(2);
+      const track = stream.getVideoTracks()[0];
+      track._repaintTimer = setInterval(draw, 1000);
+      return track;
+    }
+
+    const camConstraints = () => ({
+      video: {
+        facingMode: state.facing,
+        width: { ideal: 320 },
+        height: { ideal: 240 },
+        frameRate: { ideal: 20, max: 24 },
+      },
+      audio: { echoCancellation: true, noiseSuppression: true },
+    });
+
+    async function getLocalStream() {
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(camConstraints());
+      } catch (_) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: camConstraints().audio });
+        } catch (_) {
+          stream = new MediaStream();
+        }
+      }
+      state.noCamera = stream.getVideoTracks().length === 0;
+      if (state.noCamera) stream.addTrack(placeholderVideoTrack());
+      return stream;
+    }
+
+    async function flipCamera() {
+      if (state.noCamera || !state.localStream) return;
+      state.facing = state.facing === "user" ? "environment" : "user";
+      try {
+        const fresh = await navigator.mediaDevices.getUserMedia({ video: camConstraints().video });
+        const newVideo = fresh.getVideoTracks()[0];
+        const oldVideo = state.localStream.getVideoTracks()[0];
+        for (const p of state.peers.values()) {
+          const senders = p.call?.peerConnection?.getSenders() || [];
+          const sender = senders.find((s) => s.track && s.track.kind === "video");
+          if (sender) await sender.replaceTrack(newVideo);
+        }
+        if (oldVideo) { state.localStream.removeTrack(oldVideo); oldVideo.stop(); }
+        state.localStream.addTrack(newVideo);
+        // Mirror only the front camera preview.
+        const selfVideo = tilesEl.querySelector('[data-peer="self"] video');
+        if (selfVideo) {
+          selfVideo.classList.toggle("mirror", state.facing === "user");
+          selfVideo.srcObject = state.localStream; // some browsers need a re-attach
+        }
+      } catch (err) {
+        state.facing = state.facing === "user" ? "environment" : "user"; // revert
+        setStatus("Couldn't switch camera: " + err.message, true);
+      }
+    }
+
+    // -------------------------------------------------------- mesh logic
+
+    function wireCall(call, name) {
+      const id = call.peer;
+      let entry = state.peers.get(id);
+      if (!entry) { entry = {}; state.peers.set(id, entry); }
+      if (entry.call && entry.call !== call) entry.call.close();
+      entry.call = call;
+      entry.name = entry.name || name || id;
+
+      call.on("stream", (remoteStream) => {
+        if (!entry.tile) {
+          const made = makeTile(id, entry.name, false);
+          entry.tile = made.tile;
+          entry.video = made.video;
+        }
+        entry.video.srcObject = remoteStream;
+        attachMeter(id, remoteStream, entry.tile);
+        if (entry.muted) entry.tile.classList.add("muted");
+      });
+      call.on("close", () => dropPeer(id));
+      call.on("error", () => dropPeer(id));
+    }
+
+    function dropPeer(id) {
+      const entry = state.peers.get(id);
+      if (!entry) return;
+      try { entry.call?.close(); } catch (_) {}
+      removeTile(id);
+      state.peers.delete(id);
+    }
+
+    function maybeCall(id, name) {
+      if (id === state.peer.id || state.peers.get(id)?.call) return;
+      if (state.peer.id < id) {
+        const call = state.peer.call(id, state.localStream, { metadata: { name: state.myName } });
+        wireCall(call, name);
+      } else {
+        let entry = state.peers.get(id);
+        if (!entry) { entry = {}; state.peers.set(id, entry); }
+        entry.name = name;
+      }
+    }
+
+    function handleDataMessage(msg) {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "roster") for (const { id, name } of msg.roster || []) maybeCall(id, name);
+      if (msg.type === "mute") {
+        const entry = state.peers.get(msg.id);
+        if (entry) {
+          entry.muted = !!msg.muted;
+          entry.tile?.classList.toggle("muted", entry.muted);
+        }
+      }
+    }
+
+    // ------------------------------------------------------ join / leave
+
+    async function join() {
+      const code = $("code").value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (!code) { setStatus("Enter the room code from the host.", true); return; }
+      state.myName = ($("name").value || "phone").trim().slice(0, 20);
+      $("joinBtn").disabled = true;
+      setStatus("Starting camera…");
+
+      state.localStream = await getLocalStream();
+      const { tile, video } = makeTile("self", state.myName + " (you)", true);
+      if (!state.noCamera && state.facing === "user") video.classList.add("mirror");
+      video.srcObject = state.localStream;
+      attachMeter("self", state.localStream, tile);
+      setStatus(state.noCamera
+        ? "No camera — friends will see your name card. Connecting…"
+        : "Connecting…");
+
+      state.peer = new Peer({ config: RTC_CONFIG });
+
+      state.peer.on("call", (call) => {
+        call.answer(state.localStream);
+        wireCall(call, call.metadata?.name || call.peer);
+      });
+
+      state.peer.on("error", (err) => {
+        if (err.type === "peer-unavailable") {
+          setStatus("No room found with that code. Double-check it with the host.", true);
+          leave();
+        } else {
+          setStatus("Connection error: " + (err.type || err.message), true);
+        }
+      });
+
+      state.peer.on("disconnected", () => {
+        setStatus("Signaling dropped — reconnecting…");
+        try { state.peer.reconnect(); } catch (_) {}
+      });
+
+      state.peer.on("open", () => {
+        const conn = state.peer.connect(ROOM_PREFIX + code, {
+          metadata: { name: state.myName },
+          reliable: true,
+        });
+        state.hostConn = conn;
+        conn.on("open", () => {
+          document.body.classList.add("joined");
+          setStatus("Joined room " + code + ". Keep this tab open.");
+          requestWakeLock();
+        });
+        conn.on("data", handleDataMessage);
+        conn.on("close", () => {
+          setStatus("Host left — the room is closed.", true);
+          leave();
+        });
+      });
+    }
+
+    function leave() {
+      for (const id of [...state.peers.keys()]) dropPeer(id);
+      try { state.hostConn?.close(); } catch (_) {}
+      state.hostConn = null;
+      try { state.peer?.destroy(); } catch (_) {}
+      state.peer = null;
+      if (state.localStream) {
+        state.localStream.getTracks().forEach((t) => {
+          if (t._repaintTimer) clearInterval(t._repaintTimer);
+          t.stop();
+        });
+        state.localStream = null;
+      }
+      removeTile("self");
+      state.meters.clear();
+      state.wakeLock?.release().catch(() => {});
+      state.wakeLock = null;
+      tilesEl.innerHTML = "";
+      document.body.classList.remove("joined");
+      $("joinBtn").disabled = false;
+    }
+
+    // Keep the phone screen on while in a room (best effort).
+    async function requestWakeLock() {
+      try { state.wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && state.peer) requestWakeLock();
+    });
+
+    // ----------------------------------------------------------- wiring
+
+    $("joinBtn").addEventListener("click", join);
+    $("leaveBtn").addEventListener("click", () => { leave(); setStatus("Left the room."); });
+    $("flipBtn").addEventListener("click", flipCamera);
+    $("code").addEventListener("keydown", (e) => { if (e.key === "Enter") join(); });
+
+    // Prefill ?code=XXXXX from the link the host shares.
+    const prefill = new URLSearchParams(location.search).get("code");
+    if (prefill) $("code").value = prefill.toUpperCase();
+  </script>
+</body>
+</html>

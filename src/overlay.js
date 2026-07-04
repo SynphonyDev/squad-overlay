@@ -49,6 +49,7 @@ const state = {
   roomCode: null,
   myName: "me",
   localStream: null,
+  noCamera: false,     // true → self video is the generated name card
   muted: false,
   // peerId -> { call, conn (host only), name, tile, video, analyser, speakUntil, muted }
   peers: new Map(),
@@ -142,10 +143,56 @@ requestAnimationFrame(meterLoop);
 
 // ------------------------------------------------------------------ media
 
+// A "name card" video track for people with no camera: dark tile + initials.
+// Lets camera-less machines join and still send *something* to render remotely.
+function placeholderVideoTrack() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 240;
+  const ctx = canvas.getContext("2d");
+  const draw = () => {
+    ctx.fillStyle = "#171d23";
+    ctx.fillRect(0, 0, 320, 240);
+    ctx.fillStyle = "#57e389";
+    ctx.beginPath();
+    ctx.arc(160, 96, 44, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#08130c";
+    ctx.font = "700 36px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText((state.myName || "?").slice(0, 2).toUpperCase(), 160, 98);
+    ctx.fillStyle = "#8b98a5";
+    ctx.font = "600 16px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("no camera", 160, 176);
+  };
+  draw();
+  const stream = canvas.captureStream(2);
+  // Repaint periodically — captureStream only emits frames when the canvas
+  // changes, and some receivers show black until a frame arrives.
+  const track = stream.getVideoTracks()[0];
+  track._repaintTimer = setInterval(draw, 1000); // cleared in teardown
+  return track;
+}
+
 async function ensureLocalStream(deviceId) {
   if (state.localStream) return state.localStream;
-  state.localStream = await navigator.mediaDevices.getUserMedia(MEDIA_CONSTRAINTS(deviceId));
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(MEDIA_CONSTRAINTS(deviceId));
+  } catch (_) {
+    // No camera (or blocked)? Keep the mic alone so the speaking ping works.
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: MEDIA_CONSTRAINTS().audio });
+    } catch (_) {
+      stream = new MediaStream(); // no devices at all — name card only
+    }
+  }
+  state.noCamera = stream.getVideoTracks().length === 0;
+  if (state.noCamera) stream.addTrack(placeholderVideoTrack());
+  state.localStream = stream;
   const { tile, video } = makeTile("self", state.myName + " (you)", true);
+  if (state.noCamera) tile.classList.add("placeholder");
   video.srcObject = state.localStream;
   attachMeter("self", state.localStream, tile);
   return state.localStream;
@@ -165,10 +212,19 @@ async function switchDevice(deviceId) {
       if (sender) await sender.replaceTrack(newVideo);
     }
 
-    if (oldVideo) { state.localStream.removeTrack(oldVideo); oldVideo.stop(); }
+    if (oldVideo) {
+      if (oldVideo._repaintTimer) clearInterval(oldVideo._repaintTimer);
+      state.localStream.removeTrack(oldVideo);
+      oldVideo.stop();
+    }
     state.localStream.addTrack(newVideo);
     fresh.getAudioTracks().forEach((t) => t.stop()); // keep original mic
     newVideo.enabled = !state.muted;
+    if (state.noCamera) {
+      // Was on the name card; a real camera is live now.
+      state.noCamera = false;
+      state.meters.get("self")?.tile.classList.remove("placeholder");
+    }
     sendStatus("Camera switched.");
   } catch (err) {
     sendError("Couldn't switch camera: " + err.message);
@@ -323,12 +379,8 @@ function handleDataMessage(msg, fromId) {
 async function createRoom({ name, deviceId }) {
   await teardown();
   state.myName = (name || "host").trim().slice(0, 20);
-  try {
-    await ensureLocalStream(deviceId);
-  } catch (err) {
-    sendError("Camera/mic blocked or missing: " + err.message);
-    return;
-  }
+  await ensureLocalStream(deviceId); // never throws — falls back to a name card
+  if (state.noCamera) sendStatus("No camera — friends will see your name card. Tip: join from your phone too.");
 
   const code = randomCode();
   state.roomCode = code;
@@ -360,12 +412,8 @@ async function joinRoom({ name, code, deviceId }) {
   const clean = (code || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (!clean) { sendError("Enter the room code from the host."); return; }
 
-  try {
-    await ensureLocalStream(deviceId);
-  } catch (err) {
-    sendError("Camera/mic blocked or missing: " + err.message);
-    return;
-  }
+  await ensureLocalStream(deviceId); // never throws — falls back to a name card
+  if (state.noCamera) sendStatus("No camera — friends will see your name card. Tip: join from your phone too.");
 
   state.roomCode = clean;
   state.isHost = false;
@@ -397,9 +445,13 @@ async function teardown() {
   try { state.peer?.destroy(); } catch (_) {}
   state.peer = null;
   if (state.localStream) {
-    state.localStream.getTracks().forEach((t) => t.stop());
+    state.localStream.getTracks().forEach((t) => {
+      if (t._repaintTimer) clearInterval(t._repaintTimer);
+      t.stop();
+    });
     state.localStream = null;
   }
+  state.noCamera = false;
   removeTile("self");
   const selfTile = tilesEl.querySelector('[data-peer="self"]');
   if (selfTile) selfTile.remove();

@@ -1,6 +1,6 @@
 {
   "name": "squad-overlay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Always-on-top webcam overlay so your squad's faces float beside your game.",
   "main": "src/main.js",
   "scripts": {

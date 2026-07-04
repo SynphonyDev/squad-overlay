@@ -57,6 +57,7 @@
       transform: scaleX(-1); /* mirror, like people expect from a webcam */
     }
     .tile.remote video { transform: none; }
+    .tile.placeholder video { transform: none; } /* name card: don't mirror the text */
 
     /* the signature: a speaking ping — border + corner dot pulse when loud */
     .tile.speaking { outline-color: var(--flash); }
